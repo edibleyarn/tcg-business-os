@@ -246,6 +246,7 @@
 	.found img {
 		width: 160px;
 		height: auto;
+		align-self: flex-start;
 		border-radius: 8px;
 		box-shadow: var(--shadow);
 	}
