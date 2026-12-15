@@ -1,6 +1,7 @@
 <script lang="ts">
 	// Searches TCGdex by card name in one language and lets one result be picked.
 	import { untrack } from 'svelte';
+	import { localisedPokemonName } from './pokemon-names';
 	import { cardImage, searchCards, tcgdexLanguages, type CardBrief, type LanguageCode } from './tcgdex';
 
 	let { onpick, initialName = '' }: { onpick: (card: CardBrief, language: LanguageCode) => void; initialName?: string } =
@@ -11,6 +12,7 @@
 	let language: LanguageCode = $state('en');
 	let results: CardBrief[] = $state([]);
 	let message = $state('');
+	let note = $state('');
 	let searching = $state(false);
 
 	const search = async () => {
@@ -19,10 +21,27 @@
 		}
 		searching = true;
 		message = '';
+		note = '';
+		const languageName = tcgdexLanguages.find((option) => option.code === language)?.label ?? language;
 		try {
-			results = await searchCards(name, language);
+			// An English name searched in another language is searched by that language's name for the Pokémon.
+			let searchFor = name;
+			if (language !== 'en') {
+				try {
+					const localised = await localisedPokemonName(name, language);
+					if (localised) {
+						searchFor = localised.name;
+						note = `Searched ${languageName} cards for ${localised.name}, the ${languageName} name of ${localised.species}.`;
+					} else if (/[a-z]/i.test(name)) {
+						note = `No Pokémon found in "${name}", so it was searched as typed. Trainer and Energy cards need their ${languageName} name.`;
+					}
+				} catch (error) {
+					note = `Could not look up the ${languageName} name (${error instanceof Error ? error.message : String(error)}), so it was searched as typed.`;
+				}
+			}
+			results = await searchCards(searchFor, language);
 			if (results.length === 0) {
-				message = 'No cards with that name in this language.';
+				message = `No ${languageName} cards found.`;
 			}
 		} catch (error) {
 			results = [];
@@ -56,6 +75,7 @@
 		</label>
 		<button type="button" onclick={search} disabled={searching}>{searching ? 'Searching' : 'Search'}</button>
 	</div>
+	{#if note}<p class="message small">{note}</p>{/if}
 	{#if message}<p class="message small">{message}</p>{/if}
 	{#if results.length}
 		<ul class="results">
