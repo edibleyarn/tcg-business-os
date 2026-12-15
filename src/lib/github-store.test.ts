@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { BusinessData } from './business-data';
+import { addPurchase, setPurchaseStatus, addSale } from './actions';
+import { emptyData, type BusinessData, type Product } from './business-data';
+import { commitChange } from './sync';
 import {
 	ConflictError,
 	GitHubError,
@@ -9,20 +11,13 @@ import {
 	saveData
 } from './github-store';
 
+const japaneseProduct: Product = {
+	id: 'p1', tcg: 'Pokémon', name: 'リザードンex', set: '', number: '', kind: 'single', language: 'Japanese', variant: '', tcgdexId: null, imageUrl: null
+};
+
 const sampleData = (): BusinessData => ({
-	formatVersion: 1,
-	settings: { commissionRateBp: 1000, payoutWaitDays: 10, payoutWeekday: 1, bidDeliveryFeeFils: 1500 },
-	products: [{ name: 'リザードンex' }],
-	sellers: [],
-	purchases: [],
-	items: [],
-	listings: [],
-	reservations: [],
-	sales: [],
-	adjustments: [],
-	payouts: [],
-	priceChecks: [],
-	expenses: []
+	...emptyData({ commissionRateBp: 1000, payoutWaitDays: 7, onlineDeliveryDays: 2, bidDeliveryFeeFils: 1500 }),
+	products: [japaneseProduct]
 });
 
 // A stand-in for GitHub's contents endpoint: one file, one sha, refuses a save made against an old sha.
@@ -76,9 +71,9 @@ describe('loadData', () => {
 
 	it('refuses a file with invalid settings', async () => {
 		const broken = sampleData();
-		broken.settings.payoutWeekday = 9;
+		broken.settings.onlineDeliveryDays = -1;
 		const github = fakeGitHub(broken);
-		await expect(loadData('token', github.fetchFn)).rejects.toThrow(/payout weekday/);
+		await expect(loadData('token', github.fetchFn)).rejects.toThrow(/online delivery/);
 	});
 });
 
@@ -107,5 +102,67 @@ describe('saveData', () => {
 		await expect(
 			saveData('token-b', partnerB.data, partnerB.sha, 'B saves second', github.fetchFn)
 		).rejects.toThrow(ConflictError);
+	});
+});
+
+const productInput = (name: string) => {
+	const { id: _id, ...rest } = japaneseProduct;
+	return { ...rest, name };
+};
+
+const directPurchase = (data: BusinessData, name: string) =>
+	addPurchase(data, {
+		kind: 'direct', sellerName: 'Shop', sellerPlatform: '', purchasedOn: '2026-12-01', currency: 'AED', aedRate: 1,
+		deliveryFeeFils: 0, reference: '', notes: '',
+		lines: [{ product: productInput(name), quantity: 1, unitPriceMinor: 1000, condition: '', location: '', suggestedPriceFils: null, grader: '', grade: '', certNumber: '' }]
+	});
+
+describe('commitChange', () => {
+	it('applies the change to the latest data, so a partner save in between is kept', async () => {
+		const github = fakeGitHub(sampleData());
+		// The partner saved a purchase after this page loaded; our change is applied on top of it.
+		const partner = await loadData('token', github.fetchFn);
+		directPurchase(partner.data, 'Partner tin');
+		await saveData('token', partner.data, partner.sha, 'partner', github.fetchFn);
+
+		const result = await commitChange('token', (draft) => directPurchase(draft, 'My tin'), '2026-12-02', github.fetchFn);
+		const names = result.data.products.map((product) => product.name);
+		expect(names).toContain('Partner tin');
+		expect(names).toContain('My tin');
+		expect(JSON.parse(github.currentText()).items).toHaveLength(2);
+	});
+
+	it('refuses a sale of more than is in stock, and sends nothing', async () => {
+		const github = fakeGitHub(sampleData());
+		await commitChange('token', (draft) => directPurchase(draft, 'Tin'), '2026-12-02', github.fetchFn);
+		const puts = github.requests.filter((request) => request.method === 'PUT').length;
+		await expect(
+			commitChange(
+				'token',
+				(draft) => addSale(draft, { itemId: draft.items[0].id, listingId: null, channel: 'store', quantity: 2, unitPriceFils: 1, soldOn: '2026-12-02' }),
+				'2026-12-02',
+				github.fetchFn
+			)
+		).rejects.toThrow(/1 short/);
+		expect(github.requests.filter((request) => request.method === 'PUT').length).toBe(puts);
+	});
+
+	it('refuses a status change the partner already made', async () => {
+		const github = fakeGitHub(sampleData());
+		await commitChange(
+			'token',
+			(draft) => addPurchase(draft, {
+				kind: 'bid', sellerName: 'S', sellerPlatform: '', purchasedOn: '2026-12-01', currency: 'AED', aedRate: 1,
+				deliveryFeeFils: 1500, reference: '', notes: '',
+				lines: [{ product: productInput('リザードンex'), quantity: 1, unitPriceMinor: 1000, condition: '', location: '', suggestedPriceFils: null, grader: '', grade: '', certNumber: '' }]
+			}),
+			'2026-12-02',
+			github.fetchFn
+		);
+		const purchaseId = JSON.parse(github.currentText()).purchases[0].id;
+		await commitChange('token', (draft) => setPurchaseStatus(draft, purchaseId, 'paid', 'shipped'), '2026-12-02', github.fetchFn);
+		await expect(
+			commitChange('token', (draft) => setPurchaseStatus(draft, purchaseId, 'paid', 'shipped'), '2026-12-02', github.fetchFn)
+		).rejects.toThrow(/already changed/);
 	});
 });

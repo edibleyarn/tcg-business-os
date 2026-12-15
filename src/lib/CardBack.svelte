@@ -28,6 +28,7 @@
 		display: block;
 		width: 100%;
 		height: auto;
-		filter: drop-shadow(0 8px 14px rgb(45 58 71 / 0.28));
+		border-radius: 8%/5.7%;
+		box-shadow: 0 8px 14px rgb(45 58 71 / 0.28);
 	}
 </style>

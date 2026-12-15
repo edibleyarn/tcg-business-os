@@ -1,9 +1,11 @@
 <script lang="ts">
 	import '@fontsource-variable/schibsted-grotesk';
 	import '@fontsource/roboto-mono/400.css';
-	import { onNavigate } from '$app/navigation';
+	import { onMount } from 'svelte';
+	import { afterNavigate, onNavigate } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { navigating, page } from '$app/state';
+	import { app } from '#lib/app-state.svelte.ts';
 	import { applyTheme, currentTheme, type Theme } from '#lib/theme.ts';
 
 	let { children } = $props();
@@ -15,11 +17,25 @@
 		applyTheme(theme);
 	};
 
-	// Most-used first: the overview is where both partners land.
+	// In the order a card moves through the business.
 	const navLinks = [
 		{ href: resolve('/'), label: 'Overview' },
+		{ href: resolve('/buying'), label: 'Buying' },
+		{ href: resolve('/stock'), label: 'Stock' },
+		{ href: resolve('/sales'), label: 'Sales' },
+		{ href: resolve('/payouts'), label: 'Payouts' },
+		{ href: resolve('/expenses'), label: 'Expenses' },
+		{ href: resolve('/prices'), label: 'Prices' },
 		{ href: resolve('/settings'), label: 'Settings' }
 	];
+
+	onMount(() => app.load(true));
+	// Opening a page re-reads the data if it is over a minute old, so a partner's changes show up.
+	afterNavigate(({ from }) => {
+		if (from) {
+			app.load();
+		}
+	});
 
 	// Page changes run as a view transition, so the nav underline slides from the old link to the new one.
 	onNavigate((navigation) => {
@@ -61,10 +77,10 @@
 					{#if current}<span class="underline" aria-hidden="true"></span>{/if}
 				</a>
 			{/each}
-			<button class="theme quiet" onclick={toggleTheme}>
-				{theme === 'dark' ? 'Light theme' : 'Dark theme'}
-			</button>
 		</nav>
+		<button class="theme quiet small-button" onclick={toggleTheme}>
+			{theme === 'dark' ? 'Light theme' : 'Dark theme'}
+		</button>
 	</header>
 
 	<main>
@@ -218,6 +234,71 @@
 			outline: 3px solid var(--focus);
 			outline-offset: 3px;
 		}
+		form.fields {
+			display: grid;
+			gap: 14px;
+		}
+		.fields label,
+		label.field {
+			display: grid;
+			gap: 6px;
+			font-weight: 500;
+		}
+		.row {
+			display: grid;
+			grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+			gap: 12px;
+			align-items: end;
+		}
+		.actions {
+			display: flex;
+			flex-wrap: wrap;
+			align-items: center;
+			gap: 12px 16px;
+		}
+		.message {
+			margin: 0;
+			transform-origin: left center;
+		}
+		.message.bad {
+			font-weight: 600;
+		}
+		.small {
+			font-size: 15px;
+		}
+		.muted {
+			opacity: 0.78;
+		}
+		.money {
+			white-space: nowrap;
+		}
+		button.small-button {
+			min-height: 40px;
+			padding: 6px 14px;
+			font-size: 15px;
+		}
+		.page-head {
+			display: flex;
+			flex-wrap: wrap;
+			align-items: center;
+			justify-content: space-between;
+			gap: 12px 20px;
+			margin-bottom: 24px;
+		}
+		.page-head h1 {
+			margin: 0;
+		}
+		.list {
+			display: grid;
+			gap: 12px;
+		}
+		.list > * {
+			content-visibility: auto;
+			contain-intrinsic-size: auto 96px;
+		}
+		.empty {
+			opacity: 0.78;
+		}
 		.card {
 			border-radius: 14px;
 			background: var(--card);
@@ -273,13 +354,15 @@
 		}
 	}
 
-	/* A lattice pressed into the table in one corner, fading out through an eased mask. */
+	/* A lattice pressed into the table in one corner, fading out through an eased mask. It scrolls with the page
+	   (not fixed), so the masked layer is painted once rather than on every scroll. */
 	.watermark {
-		position: fixed;
+		position: absolute;
+		contain: strict;
 		top: 0;
 		right: 0;
 		width: min(70vw, 760px);
-		height: min(80svh, 680px);
+		height: min(80vh, 680px);
 		z-index: -1;
 		pointer-events: none;
 		mask-image: radial-gradient(circle at 100% 0%, #000 0%, rgb(0 0 0 / 0.93) 12%, rgb(0 0 0 / 0.75) 25%, rgb(0 0 0 / 0.5) 37%, rgb(0 0 0 / 0.25) 50%, rgb(0 0 0 / 0.07) 62%, transparent 72%);
@@ -362,21 +445,25 @@
 	}
 	nav {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
-		gap: 4px;
+		gap: 0 2px;
+		order: 3;
+		width: 100%;
+		margin-left: -12px;
 	}
 	nav a {
 		position: relative;
 		display: inline-flex;
 		align-items: center;
 		min-height: 48px;
-		padding: 0 14px;
+		padding: 0 12px;
 		text-decoration: none;
 	}
 	.underline {
 		position: absolute;
-		left: 14px;
-		right: 14px;
+		left: 12px;
+		right: 12px;
 		bottom: 8px;
 		height: 3px;
 		border-radius: 2px;
@@ -384,7 +471,7 @@
 		view-transition-name: nav-underline;
 	}
 	.theme {
-		margin-left: 10px;
+		margin-left: auto;
 	}
 	main {
 		padding: clamp(16px, 4vw, 36px) 0 72px;

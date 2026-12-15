@@ -1,20 +1,20 @@
 <script lang="ts">
 	import { tick, untrack } from 'svelte';
-	import { invalidateAll } from '$app/navigation';
-	import { dataRepo } from '#lib/config.ts';
-	import { settingsProblems, type BusinessData } from '#lib/business-data.ts';
-	import { ConflictError, loadData, saveData, type LoadedData } from '#lib/github-store.ts';
+	import { updateSettings } from '#lib/actions.ts';
+	import { app } from '#lib/app-state.svelte.ts';
+	import { collectionNames, settingsProblems, type Settings } from '#lib/business-data.ts';
 	import { cardBurst } from '#lib/burst.ts';
 	import CardBack from '#lib/CardBack.svelte';
+	import { dataRepo } from '#lib/config.ts';
+	import { download, toCsv } from '#lib/csv.ts';
+	import { today } from '#lib/dates.ts';
+	import { loadData } from '#lib/github-store.ts';
 	import { playOnce, revealIn, revealOut } from '#lib/motion.ts';
 	import { parseLooseNumber } from '#lib/parse-number.ts';
 	import { forgetToken, readToken, storeToken } from '#lib/token.ts';
-	import type { PageProps } from './$types';
 
-	let { data }: PageProps = $props();
-
-	const weekdayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 	const repoName = `${dataRepo.owner}/${dataRepo.name}`;
+	const connected = $derived(app.status === 'ready');
 
 	// --- This device's token ---
 
@@ -35,7 +35,7 @@
 			tokenInput = '';
 			tokenOk = true;
 			tokenMessage = 'Connected. This browser will remember the token.';
-			await invalidateAll();
+			await app.load(true);
 			await tick();
 			playOnce(statusDot, 'pulse');
 		} catch (error) {
@@ -50,89 +50,95 @@
 		forgetToken();
 		tokenOk = true;
 		tokenMessage = 'This browser no longer holds a token.';
-		await invalidateAll();
+		await app.load(true);
 	};
 
-	// --- House rules ---
+	// --- Rules ---
 
-	// The form edits a copy taken on load; the sha says which version of data.json it came from.
-	let current: BusinessData | null = $state(untrack(() => data.loaded?.data ?? null));
-	let sha = $state(untrack(() => data.loaded?.sha ?? ''));
-
-	// Text fields, so "10%", "12,5" or "AED 15" are all accepted.
-	const formFrom = (source: BusinessData | null) => ({
-		commission: source ? String(source.settings.commissionRateBp / 100) : '',
-		payoutWaitDays: source ? String(source.settings.payoutWaitDays) : '',
-		payoutWeekday: source?.settings.payoutWeekday ?? 1,
-		bidDeliveryFee: source ? (source.settings.bidDeliveryFeeFils / 100).toFixed(2) : ''
+	// The form remembers the values it opened with, so a partner's change in between is noticed rather than overwritten.
+	let loadedWith: Settings | null = $state(null);
+	const formFrom = (settings: Settings | undefined) => ({
+		commission: settings ? String(settings.commissionRateBp / 100) : '',
+		payoutWaitDays: settings ? String(settings.payoutWaitDays) : '',
+		onlineDeliveryDays: settings ? String(settings.onlineDeliveryDays) : '',
+		bidDeliveryFee: settings ? (settings.bidDeliveryFeeFils / 100).toFixed(2) : ''
 	});
-
-	let form = $state(untrack(() => formFrom(current)));
+	let form = $state(formFrom(undefined));
 	let rulesMessage = $state('');
 	let rulesOk = $state(false);
-	let saving = $state(false);
 	let saveButton: HTMLButtonElement | undefined = $state();
 
-	const resetFrom = (loaded: LoadedData | null) => {
-		current = loaded?.data ?? null;
-		sha = loaded?.sha ?? '';
-		form = formFrom(current);
-	};
-	// After connecting or forgetting, the page data reloads; start the form again from it.
 	$effect(() => {
-		const loaded = data.loaded;
-		untrack(() => resetFrom(loaded));
+		const settings = app.data?.settings;
+		untrack(() => {
+			if (settings && settings !== loadedWith) {
+				loadedWith = settings;
+				form = formFrom(settings);
+			}
+		});
 	});
 
 	const save = async (event: SubmitEvent) => {
 		event.preventDefault();
-		if (!current) {
+		if (!loadedWith) {
 			return;
 		}
 		rulesMessage = '';
 		const commission = parseLooseNumber(form.commission);
 		const payoutWaitDays = parseLooseNumber(form.payoutWaitDays);
+		const onlineDeliveryDays = parseLooseNumber(form.onlineDeliveryDays);
 		const bidDeliveryFee = parseLooseNumber(form.bidDeliveryFee);
-		if (commission === null || payoutWaitDays === null || bidDeliveryFee === null) {
+		if (commission === null || payoutWaitDays === null || onlineDeliveryDays === null || bidDeliveryFee === null) {
 			rulesOk = false;
 			rulesMessage = 'Not saved: every field needs a number.';
 			return;
 		}
-		const settings = {
+		const next: Settings = {
 			commissionRateBp: Math.round(commission * 100),
 			payoutWaitDays: Math.round(payoutWaitDays),
-			payoutWeekday: Number(form.payoutWeekday),
+			onlineDeliveryDays: Math.round(onlineDeliveryDays),
 			bidDeliveryFeeFils: Math.round(bidDeliveryFee * 100)
 		};
-		const problems = settingsProblems(settings);
+		const problems = settingsProblems(next);
 		if (problems.length > 0) {
 			rulesOk = false;
 			rulesMessage = `Not saved: ${problems.join('; ')}.`;
 			return;
 		}
-
-		saving = true;
-		const token = readToken() ?? '';
-		try {
-			const updated = { ...current, settings };
-			sha = await saveData(token, updated, sha, 'Update settings');
-			current = updated;
-			form = formFrom(current);
-			rulesOk = true;
-			rulesMessage = 'Saved.';
-			playOnce(saveButton, 'celebrate');
-			cardBurst(saveButton);
-		} catch (error) {
+		const base = loadedWith;
+		const problem = await app.change((draft) => updateSettings(draft, base, next));
+		if (problem) {
 			rulesOk = false;
-			if (error instanceof ConflictError) {
-				resetFrom(await loadData(token));
-				rulesMessage =
-					'Not saved: your partner changed the data since this page opened. The form now shows the latest values; make your change again.';
-			} else {
-				rulesMessage = `Not saved: ${error instanceof Error ? error.message : String(error)}`;
-			}
-		} finally {
-			saving = false;
+			rulesMessage = `Not saved: ${problem}`;
+			loadedWith = app.data?.settings ?? null;
+			form = formFrom(app.data?.settings);
+			return;
+		}
+		loadedWith = app.data?.settings ?? null;
+		form = formFrom(app.data?.settings);
+		rulesOk = true;
+		rulesMessage = 'Saved.';
+		playOnce(saveButton, 'celebrate');
+		cardBurst(saveButton);
+	};
+
+	const exportNames: Record<(typeof collectionNames)[number], string> = {
+		products: 'Products',
+		sellers: 'Sellers',
+		purchases: 'Purchases',
+		items: 'Items',
+		listings: 'Listings',
+		reservations: 'Reservations',
+		sales: 'Sales',
+		adjustments: 'Adjustments',
+		payouts: 'Payouts',
+		priceChecks: 'Price checks',
+		expenses: 'Expenses'
+	};
+
+	const exportCsv = (name: (typeof collectionNames)[number]) => {
+		if (app.data) {
+			download(`tcg-${name}-${today()}.csv`, toCsv(app.data[name] as unknown as Record<string, unknown>[]));
 		}
 	};
 </script>
@@ -144,15 +150,17 @@
 		<div class="device-head">
 			<h2>This device</h2>
 			<!-- Face down until the token works, then it turns over. -->
-			<div class="key-card" class:face-up={data.connected && !data.loadError} aria-hidden="true">
+			<div class="key-card" class:face-up={connected} aria-hidden="true">
 				<div class="side back"><CardBack id="device" /></div>
 				<div class="side front"><span>✓</span></div>
 			</div>
 		</div>
-		{#if data.connected && !data.loadError}
+		{#if connected}
 			<p class="status"><span class="dot" bind:this={statusDot}></span><mark>Connected</mark> to <code>{repoName}</code></p>
-		{:else if data.loadError}
-			<p class="status"><span class="dot urgent"></span><mark class="urgent">Action needed</mark> The saved token stopped working: {data.loadError}</p>
+		{:else if app.status === 'failed'}
+			<p class="status"><span class="dot urgent"></span><mark class="urgent">Action needed</mark> The saved token stopped working: {app.error}</p>
+		{:else if app.status === 'loading'}
+			<p class="status">Checking the saved token</p>
 		{:else}
 			<p class="status">Not connected. Paste your GitHub token for <code>{repoName}</code>; it stays in this browser only.</p>
 		{/if}
@@ -160,19 +168,19 @@
 		{#snippet tokenForm()}
 			<form onsubmit={connect}>
 				<label>
-					{data.connected ? 'New token' : 'GitHub token'}
+					{readToken() ? 'New token' : 'GitHub token'}
 					<input type="password" autocomplete="off" required bind:value={tokenInput} />
 				</label>
 				<div class="actions">
 					<button disabled={checking}>{checking ? 'Checking' : 'Connect'}</button>
-					{#if data.connected}
+					{#if app.status !== 'not-connected'}
 						<button type="button" class="quiet" onclick={disconnect}>Forget the token</button>
 					{/if}
 				</div>
 			</form>
 		{/snippet}
 
-		{#if data.connected && !data.loadError}
+		{#if connected}
 			<details>
 				<summary>Replace or forget the token</summary>
 				<div class="details-body">{@render tokenForm()}</div>
@@ -186,37 +194,43 @@
 		{/if}
 	</section>
 
-	{#if current}
+	{#if app.data}
 		<section class="card">
-			<h2>House rules</h2>
+			<h2>Rules</h2>
 			<form onsubmit={save}>
 				<label>
 					Store commission, %
 					<input inputmode="decimal" autocomplete="off" required bind:value={form.commission} />
 				</label>
 				<label>
-					Payout wait after a sale, days
+					Payout due, days after a store sale or an online delivery
 					<input inputmode="numeric" autocomplete="off" required bind:value={form.payoutWaitDays} />
 				</label>
 				<label>
-					Payout day
-					<select bind:value={form.payoutWeekday}>
-						{#each weekdayNames as name, index (name)}
-							<option value={index}>{name}</option>
-						{/each}
-					</select>
+					Online delivery, days to assume until the date is entered
+					<input inputmode="numeric" autocomplete="off" required bind:value={form.onlineDeliveryDays} />
 				</label>
 				<label>
-					Bid delivery fee, AED
+					Bid delivery fee, AED per seller per day
 					<input inputmode="decimal" autocomplete="off" required bind:value={form.bidDeliveryFee} />
 				</label>
 				<div class="actions">
-					<button bind:this={saveButton} disabled={saving}>{saving ? 'Saving' : 'Save'}</button>
+					<button bind:this={saveButton} disabled={app.saving}>{app.saving ? 'Saving' : 'Save'}</button>
 					{#if rulesMessage}
 						<p class="message inline" class:bad={!rulesOk} role="status" in:revealIn out:revealOut>{rulesMessage}</p>
 					{/if}
 				</div>
 			</form>
+		</section>
+
+		<section class="card">
+			<h2>Export</h2>
+			<p class="small">One spreadsheet file per record type. Every save is also kept in the data repo's history on GitHub.</p>
+			<div class="exports">
+				{#each collectionNames as name (name)}
+					<button type="button" class="quiet small-button" onclick={() => exportCsv(name)}>{exportNames[name]}</button>
+				{/each}
+			</div>
 		</section>
 	{/if}
 </div>
@@ -266,6 +280,11 @@
 	}
 	.status {
 		margin: 0 0 18px;
+	}
+	.exports {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 8px;
 	}
 	.dot {
 		display: inline-block;

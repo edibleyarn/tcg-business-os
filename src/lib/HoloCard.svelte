@@ -1,11 +1,14 @@
 <script lang="ts">
 	// A card that tilts toward the pointer with a foil sheen and a glare spot that follow it.
 	// Only transform and opacity animate, so it stays smooth; with reduced motion it stays flat.
+	// The foil, the glare and their GPU layer exist only while a pointer is on the card, so a page of many cards
+	// costs no more than a page of plain ones until one is touched.
 	import type { Snippet } from 'svelte';
 
 	let { children, index = 0 }: { children: Snippet; index?: number } = $props();
 
 	let card: HTMLDivElement | undefined = $state();
+	let active = $state(false);
 
 	const maxTilt = 12;
 	// Time constant of the follow: short enough to feel attached, long enough to swing past and settle.
@@ -46,6 +49,9 @@
 		frame = settled ? 0 : requestAnimationFrame(step);
 		if (settled) {
 			lastTime = 0;
+			if (target.lift === 0) {
+				active = false;
+			}
 		}
 	};
 
@@ -59,6 +65,7 @@
 		if (!card || reducedMotion()) {
 			return;
 		}
+		active = true;
 		const box = card.getBoundingClientRect();
 		target = {
 			x: Math.min(1, Math.max(0, (event.clientX - box.left) / box.width)),
@@ -77,17 +84,20 @@
 <div
 	class="holo"
 	bind:this={card}
-	style="--i: {index}"
+	class:active
+	style="--i: {Math.min(index, 8)}"
 	onpointermove={onPointerMove}
 	onpointerleave={onPointerLeave}
 	role="group"
 >
 	<div class="face">
 		<!-- Foil and glare fade together as one group, so their overlap never shows through. -->
-		<div class="shine" aria-hidden="true">
-			<div class="foil"></div>
-			<div class="glare"></div>
-		</div>
+		{#if active}
+			<div class="shine" aria-hidden="true">
+				<div class="foil"></div>
+				<div class="glare"></div>
+			</div>
+		{/if}
 		<div class="content">{@render children()}</div>
 	</div>
 </div>
@@ -110,8 +120,9 @@
 		background: var(--card);
 		color: var(--card-ink);
 		box-shadow: var(--shadow);
+	}
+	.active .face {
 		transform: rotateX(var(--rx)) rotateY(var(--ry)) scale(calc(1 + var(--lift) * 0.03));
-		transform-style: preserve-3d;
 		will-change: transform;
 	}
 	.shine {
